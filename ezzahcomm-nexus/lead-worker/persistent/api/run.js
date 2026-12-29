@@ -56,7 +56,7 @@ module.exports = async (req, res) => {
       }),
     });
     if (!r.ok) throw Error("model" + r.status);
-    const { priority, draft } = JSON.parse(
+    let { priority, draft } = JSON.parse(
       (await r.json()).choices[0].message.content,
     );
     if (
@@ -66,6 +66,12 @@ module.exports = async (req, res) => {
       /https?:|www\./i.test(draft)
     )
       throw Error("invalid");
+    // Keep the AI classification but constrain the catalogue question for shops.
+    if (signals.shop && signals.service === "web") {
+      draft = "How many products should the shop catalogue include at launch?";
+    } else if (signals.page_count_known && /pages?/i.test(draft)) {
+      throw Error("invalid");
+    }
     await rpc({ priority, draft });
     res.json({ saved: true });
   } catch (e) {
