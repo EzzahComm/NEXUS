@@ -64,6 +64,8 @@ export class NexusOrchestrator {
   private modelRouter: ModelRouter;
   private commandCenter: CommandCenter;
   private taskQueue: Queue;
+  private worker?: Worker;
+  private schedules: ReturnType<typeof cron.schedule>[] = [];
   private executionMode: ExecutionMode = 'interactive';
   private isRunning = false;
 
@@ -163,11 +165,15 @@ export class NexusOrchestrator {
             error: String(err),
             team_id: task.team_id,
           });
+          throw err; // Let BullMQ apply the configured retry policy.
         }
       },
       { connection: { url: process.env.REDIS_URL }, concurrency }
     );
 
+    this.worker = worker;
+    worker.on('error', err => logger.error({err}, 'Worker error'));
+    await worker.waitUntilReady();
     worker.on('failed', (job, err) => {
       logger.error({ job: job?.id, err }, 'Worker job exhausted all retries');
     });
@@ -276,30 +282,30 @@ export class NexusOrchestrator {
 
   private registerScheduledJobs(): void {
     // Daily: scan pending tasks
-    cron.schedule('0 6 * * *', async () => {
+    this.schedules.push(cron.schedule('0 6 * * *', async () => {
       logger.info('Daily task scan...');
       await this.taskEngine.scanPendingTasks();
-    });
+    }));
 
     // Every 15m: recover stale claims
-    cron.schedule('*/15 * * * *', async () => {
+    this.schedules.push(cron.schedule('*/15 * * * *', async () => {
       await this.taskGraph.recoverStaleClaims();
       await this.healthCheck();
-    });
+    }));
 
     // Every 6h: audit active projects
-    cron.schedule('0 */6 * * *', async () => {
+    this.schedules.push(cron.schedule('0 */6 * * *', async () => {
       if (this.executionMode === 'continuous' || this.executionMode === 'autonomous') {
         logger.info('Running project audit cycle...');
         await this.auditEngine.auditAllProjects();
       }
-    });
+    }));
 
     // Weekly: improvement cycle
-    cron.schedule('0 3 * * 1', async () => {
+    this.schedules.push(cron.schedule('0 3 * * 1', async () => {
       logger.info('Weekly self-improvement cycle...');
       await this.improvementEngine.runImprovementCycle();
-    });
+    }));
 
     logger.info('Scheduled jobs registered');
   }
@@ -317,7 +323,7 @@ export class NexusOrchestrator {
     }
 
     try {
-      checks.redis = (await this.taskQueue.getWorkers()).length >= 0;
+      checks.redis = (await this.taskQueue.getWorkers()).length > 0 && !!this.worker?.isRunning();
     } catch {
       checks.redis = false;
     }
@@ -378,6 +384,8 @@ export class NexusOrchestrator {
 
   async shutdown(): Promise<void> {
     this.isRunning = false;
+    for (const schedule of this.schedules.splice(0)) schedule.stop();
+    await this.worker?.close();
     await this.taskQueue.close();
     await this.eventBus.disconnect();
     logger.info('NEXUS shut down gracefully.');

@@ -49,7 +49,7 @@ module.exports = async (req, res) => {
           {
             role: "system",
             content:
-              "Return only JSON with priority (high, medium or low) and draft (one brief follow-up question about missing scope for this service). True flags are already known. For shops ask about catalogue size. No URLs, prices, commitments or contact details.",
+              "Return only JSON with priority (high, medium or low) and draft (one brief follow-up question about missing scope for this service). True flags are already known. Only for web shops ask about catalogue size. For SMS focus on message volumes. No URLs, prices, commitments or contact details.",
           },
           { role: "user", content: JSON.stringify(signals) },
         ],
@@ -67,7 +67,9 @@ module.exports = async (req, res) => {
     )
       throw Error("invalid");
     // Keep the AI classification but constrain the catalogue question for shops.
-    if (signals.shop && signals.service === "web") {
+    if (signals.service === "sms") {
+      draft = "What monthly SMS volume and sender ID should we plan for?";
+    } else if (signals.shop && signals.service === "web") {
       draft = "How many products should the shop catalogue include at launch?";
     } else if (signals.page_count_known && /pages?/i.test(draft)) {
       throw Error("invalid");
